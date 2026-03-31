@@ -9,6 +9,7 @@ import tempfile
 import threading
 import uuid
 import traceback
+import time
 from datetime import datetime
 from flask import Flask, request, jsonify, render_template, send_file, Response
 import pandas as pd
@@ -93,6 +94,7 @@ def create_task():
             'status': 'uploading',
             'phase': 'Saving uploaded files...',
             'total': 0,
+            'last_heartbeat': time.time(),
             'processed': 0,
             'current_name': '',
             'results': [],
@@ -105,12 +107,18 @@ def create_task():
 def update_task(task_id, **kwargs):
     with _tasks_lock:
         if task_id in _tasks:
+            kwargs['last_heartbeat'] = time.time()
             _tasks[task_id].update(kwargs)
 
 
 def get_task(task_id):
     with _tasks_lock:
-        return dict(_tasks.get(task_id, {}))
+        t = _tasks.get(task_id)
+        if not t:
+            return {}
+        result = dict(t)
+        result['seconds_since_update'] = round(time.time() - t.get('last_heartbeat', time.time()), 1)
+        return result
 
 
 def cleanup_task(task_id, delay=300):

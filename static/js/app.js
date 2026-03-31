@@ -14,8 +14,17 @@ let ndTrajectory = null; // cached traj data for linked highlighting
 
 // ==================== Theme ====================
 function initTheme() {
-    const saved = localStorage.getItem('theme') || 'dark';
+    const saved = localStorage.getItem('theme') || 'light';
     applyTheme(saved);
+}
+
+function toggleSidebar() {
+    document.getElementById('sidebar').classList.toggle('collapsed');
+    // Resize charts after sidebar transition completes (250ms)
+    setTimeout(() => {
+        if (ndChart) ndChart.resize();
+        if (vdChart) vdChart.resize();
+    }, 300);
 }
 
 function toggleTheme() {
@@ -205,9 +214,16 @@ async function pollProgress(taskId) {
                 document.getElementById('progress-fill').style.width = pct + '%';
                 document.getElementById('progress-text').textContent =
                     `Processing: ${task.processed || 0} / ${task.total || 0} datasets`;
-                document.getElementById('progress-detail').textContent =
-                    task.current_name ? `Current: ${task.current_name}` : (task.phase || '');
-                setTimeout(poll, 500);
+                const stale = task.seconds_since_update || 0;
+                let detail = task.current_name ? `Current: ${task.current_name}` : (task.phase || '');
+                if (stale > 60) {
+                    detail += ` (no update for ${Math.floor(stale)}s - may be processing a large file)`;
+                }
+                if (stale > 300) {
+                    detail = `WARNING: No progress update for ${Math.floor(stale/60)} minutes. Server may be stuck.`;
+                }
+                document.getElementById('progress-detail').textContent = detail;
+                setTimeout(poll, stale > 60 ? 2000 : 500);
             } else if (task.status === 'done') {
                 document.getElementById('progress-fill').style.width = '100%';
                 document.getElementById('progress-text').textContent = 'Complete!';
@@ -261,6 +277,7 @@ function clearView() {
     document.getElementById('current-ds-name').textContent = '';
     document.getElementById('btn-prev').disabled = true;
     document.getElementById('btn-next').disabled = true;
+    document.getElementById('btn-export').disabled = true;
     document.getElementById('table-placeholder').classList.remove('hidden');
 }
 
@@ -526,6 +543,7 @@ function renderTable(data) {
     }
     tbody.innerHTML = bodyHtml;
     document.getElementById('table-info').textContent = `Total: ${data.total_rows.toLocaleString()} rows`;
+    document.getElementById('btn-export').disabled = data.total_rows === 0;
     document.getElementById('table-placeholder').classList.add('hidden');
 
     // Measure actual width of first frozen column and update second column's left offset
@@ -741,8 +759,8 @@ function highlightNDPoint(timeValue) {
     const timeStr = `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
 
     ndChart.setOption({
-        series: [{}, {}, {}, {
-            data: [[lon, lat]],
+        series: [{}, {}, {}, {}, {
+            data: [[lon, lat, t]],
         }],
         graphic: [{
             type: 'text',
@@ -761,7 +779,7 @@ function highlightNDPoint(timeValue) {
 function clearNDHighlight() {
     if (!ndChart) return;
     ndChart.setOption({
-        series: [{}, {}, {}, { data: [] }],
+        series: [{}, {}, {}, {}, { data: [] }],
         graphic: [{ type: 'text', left: 65, top: 5, style: { text: '' } }]
     });
 }
@@ -774,7 +792,14 @@ function renderNDChart(traj) {
     ndChart = echarts.init(dom, getEchartsTheme());
     ndTrajectory = traj;
 
-    const data = traj.lon.map((lon, i) => [lon, traj.lat[i]]);
+    // data: [lon, lat, time] — color by time progression
+    const data = traj.lon.map((lon, i) => [lon, traj.lat[i], traj.time[i]]);
+    const timeMin = Math.min(...traj.time);
+    const timeMax = Math.max(...traj.time);
+    const fmtTime = v => {
+        const h = Math.floor(v / 3600), m = Math.floor((v % 3600) / 60), s = Math.floor(v % 60);
+        return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+    };
 
     // Calculate equal-scale axis ranges
     // 1 degree latitude ~ 111km, 1 degree longitude ~ 111km * cos(lat)
@@ -826,10 +851,18 @@ function renderNDChart(traj) {
                     const ss = Math.floor(t % 60);
                     timeStr = `Time: ${String(hh).padStart(2,'0')}:${String(mm).padStart(2,'0')}:${String(ss).padStart(2,'0')}<br>`;
                 }
-                return `${timeStr}Lon: ${p.data[0].toFixed(6)}<br>Lat: ${p.data[1].toFixed(6)}`;
+                const timeLabel = p.data[2] != null ? `Time: ${fmtTime(p.data[2])}<br>` : '';
+                return `${timeStr}${timeLabel}Lon: ${p.data[0].toFixed(6)}<br>Lat: ${p.data[1].toFixed(6)}`;
             }
         },
-        grid: { left: 60, right: 20, top: 24, bottom: 40 },
+        visualMap: {
+            min: timeMin, max: timeMax, dimension: 2, seriesIndex: 0,
+            inRange: { color: ['#313695','#4575b4','#74add1','#abd9e9','#fee090','#fdae61','#f46d43','#d73027'] },
+            text: [fmtTime(timeMax), fmtTime(timeMin)], textStyle: { fontSize: 10 },
+            right: 10, top: 'center', itemWidth: 12, itemHeight: 100,
+            calculable: true, formatter: v => fmtTime(v),
+        },
+        grid: { left: 60, right: 80, top: 24, bottom: 40 },
         dataZoom: [
             { type: 'inside', xAxisIndex: 0, filterMode: 'none' },
             { type: 'inside', yAxisIndex: 0, filterMode: 'none' },
@@ -845,24 +878,45 @@ function renderNDChart(traj) {
             axisLabel: { formatter: v => v.toFixed(3) },
         },
         series: [
-            // 0: trajectory scatter
-            { type: 'scatter', data: data, symbolSize: 3, encode: { x: 0, y: 1 },
-              itemStyle: { color: '#4361ee' } },
-            // 1: start point
+            // 0: trajectory scatter (colored by time via visualMap)
+            { type: 'scatter', data: data, symbolSize: 3, encode: { x: 0, y: 1 } },
+            // 1: flow animation along trajectory (lines series)
             {
-                type: 'effectScatter',
-                data: [[traj.lon[0], traj.lat[0]]],
-                symbolSize: 12, rippleEffect: { brushType: 'stroke', scale: 3 },
-                itemStyle: { color: '#28a745' }, tooltip: { formatter: () => 'Start' },
+                type: 'lines',
+                coordinateSystem: 'cartesian2d',
+                polyline: true,
+                data: [{
+                    coords: traj.lon.map((lon, i) => [lon, traj.lat[i]]),
+                }],
+                lineStyle: { width: 0, opacity: 0 },
+                effect: {
+                    show: true,
+                    period: 8,
+                    trailLength: 0.15,
+                    symbol: 'circle',
+                    symbolSize: 3,
+                    color: '#ff9800',
+                },
+                z: 5,
+                silent: true,
             },
-            // 2: end point
+            // 2: start point
             {
-                type: 'effectScatter',
-                data: [[traj.lon[traj.lon.length-1], traj.lat[traj.lat.length-1]]],
-                symbolSize: 12, rippleEffect: { brushType: 'stroke', scale: 3 },
-                itemStyle: { color: '#dc3545' }, tooltip: { formatter: () => 'End' },
+                type: 'scatter',
+                data: [[traj.lon[0], traj.lat[0], traj.time[0]]],
+                symbolSize: 14, symbol: 'triangle',
+                itemStyle: { color: '#28a745', borderColor: '#fff', borderWidth: 2 },
+                z: 20, tooltip: { formatter: () => 'Start' },
             },
-            // 3: cursor highlight (updated by VD hover)
+            // 3: end point
+            {
+                type: 'scatter',
+                data: [[traj.lon[traj.lon.length-1], traj.lat[traj.lat.length-1], traj.time[traj.time.length-1]]],
+                symbolSize: 14, symbol: 'rect',
+                itemStyle: { color: '#dc3545', borderColor: '#fff', borderWidth: 2 },
+                z: 20, tooltip: { formatter: () => 'End' },
+            },
+            // 4: cursor highlight (updated by VD hover)
             {
                 type: 'scatter', data: [], symbolSize: 16,
                 symbol: 'pin',
@@ -883,8 +937,6 @@ function renderNDChart(traj) {
 function zoomND(factor) {
     if (!ndChart) return;
     if (factor === 0) {
-        // Reset to original range
-        const r = ndChart._origRange;
         ndChart.dispatchAction({ type: 'dataZoom', dataZoomIndex: 0, start: 0, end: 100 });
         ndChart.dispatchAction({ type: 'dataZoom', dataZoomIndex: 1, start: 0, end: 100 });
         return;
@@ -1077,16 +1129,16 @@ function showEventPopup(d) {
             if (!primaryDataset && g.dataset) primaryDataset = g.dataset;
             html += `<tr>
                 <td><strong>${g.label}</strong></td>
-                <td class="ev-col">${g.source || ''}</td>
+                <td class="ev-col">${(g.source || '').split('.').pop()}</td>
                 <td class="ev-val">${g.from || ''}</td>
                 <td class="ev-val">${g.to || ''}</td>
-                <td>${g.dataset || ''}</td>
+                <td class="ev-ds">${g.dataset || ''}</td>
             </tr>`;
         });
     } else {
         html += '<tr><th>Field</th><th>Value</th></tr>';
         html += `<tr><td>Label</td><td><strong>${d._label}</strong></td></tr>`;
-        html += `<tr><td>Column</td><td class="ev-col">${d._source}</td></tr>`;
+        html += `<tr><td>Column</td><td class="ev-col">${(d._source || '').split('.').pop()}</td></tr>`;
         html += `<tr><td>Dataset</td><td>${d._dataset}</td></tr>`;
         html += `<tr><td>From</td><td class="ev-val">${d._from}</td></tr>`;
         html += `<tr><td>To</td><td class="ev-val">${d._to}</td></tr>`;

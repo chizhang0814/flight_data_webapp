@@ -52,7 +52,7 @@
     <!-- Main Content -->
     <div class="main-container">
         <!-- Sidebar -->
-        <aside class="sidebar">
+        <aside class="sidebar" id="sidebar">
             <!-- Dataset Selector -->
             <div class="panel">
                 <div class="panel-header">
@@ -101,9 +101,9 @@
             <!-- Actions -->
             <div class="panel">
                 <button class="btn btn-primary btn-block" onclick="applyFilters()">Apply Filters</button>
-                <button class="btn btn-secondary btn-block" onclick="exportData()">Export CSV</button>
             </div>
         </aside>
+        <button class="sidebar-toggle" id="btn-sidebar" onclick="toggleSidebar()" title="Toggle Sidebar">&#9776;</button>
 
         <!-- Content Area -->
         <main class="content">
@@ -119,6 +119,7 @@
                         <button class="btn btn-sm" id="btn-prev" onclick="prevPage()" disabled>&lt; Prev</button>
                         <span id="page-info"></span>
                         <button class="btn btn-sm" id="btn-next" onclick="nextPage()" disabled>Next &gt;</button>
+                        <button class="btn btn-sm" id="btn-export" onclick="exportData()" title="Export CSV" disabled>Export CSV</button>
                     </div>
                 </div>
                 <div class="table-wrapper">
